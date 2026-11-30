@@ -32,6 +32,8 @@ jobs:
       - name: Тесты интерфейса в браузере
         run: npm run test:e2e
       - name: Сборка
+        env:
+          RPG_TURN_URL: ${{ vars.RPG_TURN_URL }}
         run: npm run build
       - uses: actions/upload-pages-artifact@v3
         with:

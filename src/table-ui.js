@@ -11,7 +11,9 @@
   const PEER_URL = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js';
   const PEER_PREFIX = 'rpg-for-me-';
   // Свой ретранслятор: адрес Cloudflare Worker (worker/turn.mjs). Пусто — серверы PeerJS по умолчанию.
-  const TURN_URL = '';
+  const TURN_URL = /*TURN_URL*/ '';
+  const lan = root.RPG_LAN;
+  const netCheckButton = lan ? '' : '<button class="tb" id="netCheckOpen">📶 Проверить связь</button>';
   const LS = 'rpg-table.';
 
   const ls = {
@@ -187,7 +189,7 @@
       s.onload = () => (root.Peer ? res(root.Peer) : rej(new Error('no-peer')));
       s.onerror = () => rej(new Error('load-failed'));
       document.head.appendChild(s);
-      setTimeout(() => rej(new Error('timeout')), 10000);
+      setTimeout(() => rej(new Error('load-failed')), 10000);
     });
   }
 
@@ -233,8 +235,8 @@
       <div class="tbl-top">
         ${gm ? `<div class="room">Код стола: <b id="roomCode" class="code">——</b> <span class="net" id="netState"></span></div>
           <label class="sys">НРИ <select id="tableSystem" aria-label="Во что играем">${Object.entries(T.SYSTEMS).map(([id, x]) => `<option value="${id}">${esc(x.name)}</option>`).join('')}</select></label>
-          <div class="tools-r"><button class="tb" id="netCheckOpen">📶 Проверить связь</button><button class="tb" id="checklistBtn" aria-expanded="false" aria-controls="checklistPanel">С чего начать · 0/7</button><button class="tb" id="tipsToggle" aria-pressed="true">💡 Подсказки</button><button class="tb" id="campSave">Сохранить в файл</button><label class="tb" for="campLoad">Загрузить</label><input type="file" id="campLoad" accept=".json,application/json" class="sr"></div>`
-        : `<div class="room">Стол мастера · <b id="tableSystemName"></b> <span class="net" id="netState"></span></div><div class="tools-r"><button class="tb" id="netCheckOpen">📶 Проверить связь</button><button class="tb" id="tipsToggle" aria-pressed="true">💡 Подсказки</button><button class="tb" id="leave">Выйти</button></div>`}
+          <div class="tools-r">${netCheckButton}<button class="tb" id="checklistBtn" aria-expanded="false" aria-controls="checklistPanel">С чего начать · 0/7</button><button class="tb" id="tipsToggle" aria-pressed="true">💡 Подсказки</button><button class="tb" id="campSave">Сохранить в файл</button><label class="tb" for="campLoad">Загрузить</label><input type="file" id="campLoad" accept=".json,application/json" class="sr"></div>`
+        : `<div class="room">Стол мастера · <b id="tableSystemName"></b> <span class="net" id="netState"></span></div><div class="tools-r">${netCheckButton}<button class="tb" id="tipsToggle" aria-pressed="true">💡 Подсказки</button><button class="tb" id="leave">Выйти</button></div>`}
       </div>
       <section class="tbl-map">
         <div class="map-tools" role="toolbar" aria-label="Инструменты карты">
@@ -758,6 +760,7 @@
     window.addEventListener('pagehide', flush);
     document.addEventListener('visibilitychange', flush);
     function start(saved) {
+      if (destroyed) return;
       code = (saved && saved.code) || N.roomCode();
       const st = (saved && saved.state) || T.newState();
       st.system = T.systemOf(st);
@@ -768,6 +771,15 @@
       $('#roomCode', el).textContent = code;
       multi.add(N.channelTransport(code, 'gm'));
       board.setNet('· подключение…', false);
+      board.update(host.state);
+      if (lan) {
+        N.lanTransport(code, 'gm', () => board.setNet('· связь потеряна — откройте стол заново', false)).then((t) => {
+          if (destroyed) { t.close(); return; }
+          multi.add(t);
+          board.setNet('· LAN/VPN · ' + lan.playerUrl + '/#join', true);
+        }).catch((error) => board.setNet('· ' + error.message, false));
+        return;
+      }
       netLog.add('info', 'Стол мастера: открываю по интернету, код ' + code);
       Promise.all([loadPeer(), getIce()]).then(([Peer, iceServers]) => N.openWithRetry(
         () => { if (destroyed) throw Object.assign(new Error('closed'), { type: 'closed' }); return N.peerTransport(Peer, PEER_PREFIX + code, undefined, { log: netLog, iceServers }); },
@@ -781,7 +793,6 @@
           ? '· по интернету — только в версии сайта; здесь можно открыть стол игрока в соседней вкладке'
           : '· интернет-подключение недоступно, работает только на этом устройстве', false);
       });
-      board.update(host.state);
     }
     kv('readonly', (st) => st.get('campaign')).then((s) => start(s)).catch(() => start(null));
 
@@ -970,9 +981,29 @@
   // ======================================================================
   // Игрок
   // ======================================================================
+  async function connectLanPlayer(room, name, key) {
+    if (!/^[A-Z2-9]{6}$/.test(room)) throw new Error('Введите шестизначный код стола.');
+    const t = await N.lanTransport(room, 'player');
+    const client = N.createClient(t, 'gm', { name, key });
+    return new Promise((resolve, reject) => {
+      const fail = (message) => {
+        clearTimeout(timer);
+        client.close();
+        reject(new Error(message));
+      };
+      const timer = setTimeout(() => fail('Мастер не ответил. Попробуйте подключиться снова.'), 8000);
+      client.onError = fail;
+      client.onChange = () => { clearTimeout(timer); resolve(client); };
+    });
+  }
+
   function connectPlayer(code, name, onStatus) {
     const key = myKey();
     const room = N.normalizeCode(code);
+    if (lan) {
+      onStatus('Подключаюсь к локальному столу…');
+      return connectLanPlayer(room, name, key);
+    }
     return new Promise((resolve, reject) => {
       let done = false;
       // 1) тот же браузер (соседняя вкладка мастера)
@@ -995,10 +1026,23 @@
         Promise.all([loadPeer(), getIce()]).then(([Peer, iceServers]) => N.peerTransport(Peer, PEER_PREFIX + 'p-' + key + '-' + Math.random().toString(36).slice(2, 6), PEER_PREFIX + room, { log: netLog, iceServers }))
           .then((t) => {
             const c = N.createClient(t, PEER_PREFIX + room, { name, key });
-            c.onChange = () => { if (!done) { done = true; netLog.add('info', 'Вошёл к столу ' + room); resolve(c); } };
-            c.onError = (e) => { if (!done) { done = true; t.close(); netLog.add('error', 'Мастер отказал: ' + e); reject(new Error(e)); } };
-            t.onError((code) => failWith(code, t));
-            setTimeout(() => failWith('timeout', t), 12000);
+            const timer = setTimeout(() => failWith('join-timeout', t), 12000);
+            c.onChange = () => {
+              if (done) return;
+              clearTimeout(timer);
+              done = true;
+              netLog.add('info', 'Вошёл к столу ' + room);
+              resolve(c);
+            };
+            c.onError = (e) => {
+              if (done) return;
+              clearTimeout(timer);
+              done = true;
+              t.close();
+              netLog.add('error', 'Стол не ответил: ' + e);
+              reject(new Error(e));
+            };
+            t.onError((code) => { clearTimeout(timer); failWith(code, t); });
           })
           .catch((err) => failWith((err && (err.type || err.message)) || 'unknown'));
       }, 1500);

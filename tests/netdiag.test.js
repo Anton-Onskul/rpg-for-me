@@ -310,3 +310,19 @@ test('peerTransport: при потере сервера подключений �
   await wait(40);
   assert.equal(rc, 1, 'после закрытия не переподключаемся');
 });
+
+test('peerTransport: сервер подключений может зависнуть, а Peer освобождается', async () => {
+  const P = fakePeerClass({ neverOpen: true });
+  await assert.rejects(N.peerTransport(P, 'gm', null, { openTimeout: 20 }), { type: 'signaling-timeout' });
+  assert.equal(P.made[0].destroyed, true);
+});
+
+test('peerTransport: повторная регистрация на сервере оставляет открытый канал игрока', async () => {
+  const P = fakePeerClass();
+  const t = await N.peerTransport(P, 'pl', 'host');
+  const p = P.made[0];
+  const original = p.lastConn;
+  p.emit('open', 'pl');
+  assert.equal(p.lastConn, original);
+  t.close();
+});

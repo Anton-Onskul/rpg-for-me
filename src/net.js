@@ -1,6 +1,6 @@
 // Связь мастер ↔ игроки. Мастер хранит главное состояние и рассылает каждому игроку его вид.
 // Транспорты: memoryHub (тесты), channelTransport (окна одного браузера, например экран на ТВ),
-// peerTransport (интернет, WebRTC через PeerJS). Интерфейс: { id, send(to, msg), onMessage(fn), onClose(fn), close() }.
+// lanTransport (LAN/VPN, WebSocket), peerTransport (интернет, WebRTC через PeerJS). Интерфейс: { id, send(to, msg), onMessage(fn), onClose(fn), close() }.
 (function (root) {
   'use strict';
   const T = (typeof module !== 'undefined' && module.exports) ? require('./table.js') : root.RPG_TABLE;
@@ -44,6 +44,54 @@
     };
   }
 
+  /** LAN/VPN: WebSocket к серверу, с которого открыто приложение. */
+  function lanTransport(room, role, onLost) {
+    return new Promise((resolve, reject) => {
+      const url = new URL('/rpg-lan', root.location.href);
+      url.protocol = 'ws:';
+      url.search = new URLSearchParams({ room, role });
+      const ws = new root.WebSocket(url);
+      let transport = null;
+      let handler = null;
+      let closeHandler = null;
+      let closing = false;
+      const timer = setTimeout(() => {
+        reject(new Error('Локальный сервер не ответил. Проверьте VPN и адрес мастера.'));
+        ws.close();
+      }, 5000);
+      ws.onmessage = ({ data }) => {
+        const packet = JSON.parse(data);
+        if (packet.id && !transport) {
+          clearTimeout(timer);
+          transport = {
+            id: packet.id,
+            send(to, msg) { if (ws.readyState === root.WebSocket.OPEN) ws.send(JSON.stringify({ to, msg })); },
+            onMessage(fn) { handler = fn; },
+            onClose(fn) { closeHandler = fn; },
+            close() { closing = true; ws.close(); },
+          };
+          resolve(transport);
+        } else if (packet.left) {
+          if (closeHandler) closeHandler(packet.left);
+        } else if (handler) handler(packet.from, packet.msg);
+      };
+      ws.onclose = ({ reason }) => {
+        clearTimeout(timer);
+        if (closing) return;
+        if (transport) {
+          if (role === 'player' && closeHandler) closeHandler('gm');
+          if (onLost) onLost();
+          return;
+        }
+        const message = {
+          'room-not-found': 'Локальный стол не найден. Проверьте код и попросите мастера открыть стол.',
+          'room-busy': 'Этот стол уже открыт. Закройте предыдущую вкладку мастера.',
+        }[reason] || 'Нет связи с локальным сервером. Проверьте VPN и адрес мастера.';
+        reject(new Error(message));
+      };
+    });
+  }
+
   /** Интернет: PeerJS (WebRTC). PeerClass — конструктор Peer. hostId — к кому подключиться (для игрока). */
   // STUN — узнать свой внешний адрес; TURN — ретранслятор, когда напрямую соединиться нельзя (мобильные сети, NAT оператора).
   // Сейчас — серверы PeerJS по умолчанию, заданные явно, чтобы диагностика проверяла те же, что и подключение.
@@ -66,6 +114,14 @@
       let closeHandler = null;
       let errorHandler = null;
       let opened = false;
+      const failOpening = (code) => {
+        if (closed) return;
+        const err = new Error(code);
+        err.type = code;
+        t.close();
+        reject(err);
+      };
+      const openTimer = setTimeout(() => failOpening('signaling-timeout'), o.openTimeout ?? 10000);
       const fail = (code) => { if (errorHandler) errorHandler(code); };
       const wire = (conn) => {
         conns[conn.peer] = conn;
@@ -94,13 +150,17 @@
         onMessage(fn) { handler = fn; },
         onClose(fn) { closeHandler = fn; },
         onError(fn) { errorHandler = fn; },
-        close() { closed = true; try { peer.destroy(); } catch (e) { /* уже закрыт */ } },
+        close() {
+          closed = true;
+          clearTimeout(openTimer);
+          try { peer.destroy(); } catch (e) { /* уже закрыт */ }
+        },
       };
       peer.on('connection', (c) => { note('info', 'Входящее подключение: ' + c.peer); wire(c); });
       peer.on('error', (e) => {
         const code = errType(e);
         note('error', 'Ошибка PeerJS: ' + code, { type: code, message: e && e.message });
-        if (!opened) { const err = new Error(code); err.type = code; reject(err); } else fail(code);
+        if (!opened) failOpening(code); else if (!closed) fail(code);
       });
       // Мобильный интернет рвёт связь с сервером подключений — без переподключения новые игроки не найдут стол.
       peer.on('disconnected', () => {
@@ -113,8 +173,11 @@
         }, o.reconnectDelay != null ? o.reconnectDelay : 2000);
       });
       peer.on('open', () => {
-        opened = true;
+        if (closed) return;
         note('info', 'Сервер подключений: на связи как ' + myId);
+        if (opened) return;
+        opened = true;
+        clearTimeout(openTimer);
         if (hostId) { note('info', 'Подключаюсь к ' + hostId); wire(peer.connect(hostId, { reliable: true })); }
         resolve(t);
       });
@@ -155,8 +218,9 @@
   }
 
   // ---------- Понятные причины ошибок ----------
-  const SERVER_ERR = ['unavailable-id', 'network', 'server-error', 'socket-error', 'socket-closed', 'load-failed', 'no-peer', 'unavailable-id-timeout', 'disconnected'];
+  const SERVER_ERR = ['unavailable-id', 'network', 'server-error', 'socket-error', 'socket-closed', 'load-failed', 'no-peer', 'unavailable-id-timeout', 'signaling-timeout', 'disconnected'];
   function explainError(code, room) {
+    if (code === 'join-timeout') return 'Стол не ответил вовремя. Проверьте код и нажмите «Проверить связь». Если прямое подключение недоступно, попробуйте LAN/VPN.';
     if (code === 'peer-unavailable') return `Стол с кодом ${room || ''} не найден. Проверьте код и что у мастера открыт стол.`.replace('  ', ' ');
     if (code === 'ice-failed' || code === 'negotiation-failed') return 'Мастер найден, но ваша сеть не пропускает соединение. Нажмите «Проверить связь».';
     if (SERVER_ERR.includes(code)) return 'Не удалось связаться с сервером подключений. Проверьте интернет и нажмите «Проверить связь».';
@@ -413,7 +477,7 @@
   }
   const normalizeCode = (x) => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-  const API = { memoryHub, channelTransport, peerTransport, multiTransport, createHost, createClient, roomCode, normalizeCode,
+  const API = { memoryHub, channelTransport, lanTransport, peerTransport, multiTransport, createHost, createClient, roomCode, normalizeCode,
     ICE_SERVERS, explainError, openWithRetry, fetchIceServers, createLog, gatherCandidates, verdict, runDiagnostics, report };
   if (typeof module !== 'undefined' && module.exports) module.exports = API; else root.RPG_NET = API;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
