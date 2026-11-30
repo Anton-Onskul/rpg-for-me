@@ -22,3 +22,7 @@ npm run build   # собирает dist/index.html
 - `src/help.js` — тексты справки
 - `src/dnd5e-data.js`, `src/gurps-data.js` — классы, происхождения, предыстории, справочник GURPS
 - `src/app.html` — интерфейс; `build.js` собирает всё в один файл `dist/index.html`
+
+## Работа над проектом
+
+[Обязательные правила для всех чатов](AGENTS.md) · [Спецификация и план сопровождения](docs/project.md)
