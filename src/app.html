@@ -1,4 +1,5 @@
 <title>Лист героя</title>
+<!--LAN_CONFIG-->
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -181,6 +182,7 @@ body.mode-table .wrap { max-width: none; }
 @keyframes tipIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .tip { animation: none; } }
 .tbl-top .code { font-family: var(--f-num); font-size: 1.25rem; letter-spacing: .12em; color: var(--accent); }
+#tableSystemName { display: inline-block; }
 .tbl-top .net { font-size: .85rem; color: var(--muted); }
 .tbl-top .sys { display: inline-flex; gap: 6px; align-items: center; font-size: .9rem; color: var(--muted); }
 .tbl-top .sys select { font: inherit; color: var(--ink, inherit); padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
@@ -885,7 +887,10 @@ dialog textarea { width: 100%; min-height: 200px; box-sizing: border-box; font-f
     if (tableRoute) tableHash = h;
     document.body.classList.toggle('mode-table', tableRoute);
     if (h === '') return renderRoles();
-    if (h === 'gm') return renderGM();
+    if (h === 'gm') {
+      if (window.RPG_LAN?.canHost === false) return go('join');
+      return renderGM();
+    }
     if (h === 'join') return renderJoin();
     if (h === 'table') return renderPlayerTable();
     if (h.startsWith('list-') && gameOf(h.slice(5))) return renderList(h.slice(5));
@@ -913,8 +918,8 @@ dialog textarea { width: 100%; min-height: 200px; box-sizing: border-box; font-f
       <div class="roles">
         <button class="role" data-role="player"><span class="die">лист героя</span><span class="name">Игрок</span>
           <span class="desc">Листы персонажей D&D, GURPS и Манчкина, справка по полям, подключение к столу мастера по коду.</span></button>
-        <button class="role" data-role="gm"><span class="die">стол мастера</span><span class="name">Мастер</span>
-          <span class="desc">Сцены с картами и сеткой, фишки, туман войны, инициатива, кубики с чатом, журнал и листы игроков.</span></button>
+        ${window.RPG_LAN?.canHost === false ? '' : `<button class="role" data-role="gm"><span class="die">стол мастера</span><span class="name">Мастер</span>
+          <span class="desc">Сцены с картами и сеткой, фишки, туман войны, инициатива, кубики с чатом, журнал и листы игроков.</span></button>`}
       </div>`;
   }
   function renderGM() {
@@ -930,16 +935,18 @@ dialog textarea { width: 100%; min-height: 200px; box-sizing: border-box; font-f
     helpSystem = null; helpField = null; renderHelp();
     crumbs([{ t: 'Начало', h: '' }, { t: 'Игры', h: 'games' }, { t: 'Подключение к столу' }]);
     const U = window.RPG_TABLE_UI;
+    const lan = window.RPG_LAN;
     $('#view').innerHTML = `<section class="hero"><h1>Подключиться к столу мастера</h1>
-      <p>Попросите у мастера код стола — он виден у него вверху экрана.</p></section>
+      <p>${lan ? 'Подключение по локальной сети или VPN. Введите код с экрана мастера.'
+        : 'Попросите у мастера код стола — он виден у него вверху экрана.'}</p></section>
       <form class="block join" id="joinForm" autocomplete="off">
         <div class="f"><label for="joinName">Ваше имя за столом</label><input id="joinName" value="${esc(U.ls.get('name') || '')}" placeholder="Например, Аня" required></div>
         <div class="f"><label for="joinCode">Код стола</label><input id="joinCode" value="${esc(U.ls.get('code') || '')}" placeholder="ABCD23" required autocapitalize="characters"></div>
         <button class="btn primary" id="joinGo" type="submit">Подключиться</button>
-        <button class="btn" id="netCheckOpen" type="button">📶 Проверить связь</button>
+        ${lan ? '' : '<button class="btn" id="netCheckOpen" type="button">📶 Проверить связь</button>'}
         <div class="saved" id="joinMsg" aria-live="polite">${esc(msg || '')}</div>
       </form>`;
-    $('#netCheckOpen').addEventListener('click', () => U.openNetCheck());
+    $('#netCheckOpen')?.addEventListener('click', () => U.openNetCheck());
     $('#joinForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const name = $('#joinName').value.trim(), code = $('#joinCode').value.trim();
@@ -947,10 +954,14 @@ dialog textarea { width: 100%; min-height: 200px; box-sizing: border-box; font-f
       U.ls.set('name', name); U.ls.set('code', code);
       $('#joinGo').disabled = true;
       $('#joinMsg').textContent = 'Подключаюсь…';
+      const form = e.currentTarget;
       try {
-        tableClient = await U.connectPlayer(code, name, (t) => { const m = $('#joinMsg'); if (m) m.textContent = t; });
+        const client = await U.connectPlayer(code, name, (t) => { form.querySelector('#joinMsg').textContent = t; });
+        if (!form.isConnected) { client.close(); return; }
+        tableClient = client;
         go('table');
       } catch (err) {
+        if (!form.isConnected) return;
         const m = $('#joinMsg'); if (m) m.textContent = err.message;
         const b = $('#joinGo'); if (b) b.disabled = false;
       }
