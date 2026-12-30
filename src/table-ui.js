@@ -13,6 +13,16 @@
   // Свой ретранслятор: адрес Cloudflare Worker (worker/turn.mjs). Пусто — серверы PeerJS по умолчанию.
   const TURN_URL = '';
   const LS = 'rpg-table.';
+  const LAN = root.RPG_LAN || null;
+  const lanUrl = () => 'ws://' + location.host + '/local/ws';
+  function lanIdentity() {
+    let key = ls.get('lan-identity');
+    if (!/^[a-f0-9]{32}$/.test(key || '')) {
+      key = Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
+      ls.set('lan-identity', key);
+    }
+    return key;
+  }
 
   const ls = {
     get(k) { try { return localStorage.getItem(LS + k); } catch (e) { return null; } },
@@ -233,7 +243,7 @@
       <div class="tbl-top">
         ${gm ? `<div class="room">Код стола: <b id="roomCode" class="code">——</b> <span class="net" id="netState"></span></div>
           <label class="sys">НРИ <select id="tableSystem" aria-label="Во что играем">${Object.entries(T.SYSTEMS).map(([id, x]) => `<option value="${id}">${esc(x.name)}</option>`).join('')}</select></label>
-          <div class="tools-r"><button class="tb" id="netCheckOpen">📶 Проверить связь</button><button class="tb" id="checklistBtn" aria-expanded="false" aria-controls="checklistPanel">С чего начать · 0/7</button><button class="tb" id="tipsToggle" aria-pressed="true">💡 Подсказки</button><button class="tb" id="campSave">Сохранить в файл</button><label class="tb" for="campLoad">Загрузить</label><input type="file" id="campLoad" accept=".json,application/json" class="sr"></div>`
+          <div class="tools-r">${LAN ? '<button class="tb pri" id="lanInvite" disabled>Пригласить игроков</button>' : ''}<button class="tb" id="netCheckOpen">📶 Проверить связь</button><button class="tb" id="checklistBtn" aria-expanded="false" aria-controls="checklistPanel">С чего начать · 0/7</button><button class="tb" id="tipsToggle" aria-pressed="true">💡 Подсказки</button><button class="tb" id="campSave">Сохранить в файл</button><label class="tb" for="campLoad">Загрузить</label><input type="file" id="campLoad" accept=".json,application/json" class="sr"></div>`
         : `<div class="room">Стол мастера · <b id="tableSystemName"></b> <span class="net" id="netState"></span></div><div class="tools-r"><button class="tb" id="netCheckOpen">📶 Проверить связь</button><button class="tb" id="tipsToggle" aria-pressed="true">💡 Подсказки</button><button class="tb" id="leave">Выйти</button></div>`}
       </div>
       <section class="tbl-map">
@@ -758,6 +768,7 @@
     window.addEventListener('pagehide', flush);
     document.addEventListener('visibilitychange', flush);
     function start(saved) {
+      if (destroyed) return;
       code = (saved && saved.code) || N.roomCode();
       const st = (saved && saved.state) || T.newState();
       st.system = T.systemOf(st);
@@ -766,6 +777,31 @@
       if (saved && saved.assets) host.assets = saved.assets;
       host.onChange = () => { board.update(host.state); save(); };
       $('#roomCode', el).textContent = code;
+      if (LAN) {
+        board.setNet('· подключаюсь к локальному серверу…', false);
+        netLog.add('info', 'Стол мастера: локальный режим, код ' + code);
+        N.lanTransport(WebSocket, lanUrl(), { role: 'gm', room: code }).then(t => {
+          if (destroyed) { t.close(); return; }
+          multi.add(t);
+          board.setNet('· игроки могут подключаться в локальной сети', true);
+          $('#lanInvite', el).disabled = false;
+          t.onError(err => {
+            if (destroyed) return;
+            netLog.add('error', err);
+            board.setNet('· локальная связь потеряна — перезагрузите страницу', false);
+            $('#lanInvite', el).disabled = true;
+            const d = $('#lanInviteDlg', el); if (d && d.open) d.close();
+          });
+          netLog.add('info', 'Локальный стол открыт');
+        }).catch(err => {
+          if (destroyed) return;
+          board.setNet('· ' + err.message, false);
+          netLog.add('error', err.message);
+        });
+        board.update(host.state);
+        save();
+        return;
+      }
       multi.add(N.channelTransport(code, 'gm'));
       board.setNet('· подключение…', false);
       netLog.add('info', 'Стол мастера: открываю по интернету, код ' + code);
@@ -849,9 +885,54 @@
       return { x: g.size / 2, y: g.size / 2 };
     }
 
+    function showLanInvite() {
+      let d = $('#lanInviteDlg', el);
+      if (!d) {
+        d = document.createElement('dialog'); d.id = 'lanInviteDlg';
+        d.setAttribute('aria-label', 'Приглашение в локальный стол');
+        d.innerHTML = `<h3>Подключение игроков</h3>
+          <p>До 8 игроков. Выберите IPv4-адрес Wi-Fi или виртуальной сети (VPN). Игроки должны иметь доступ к этому адресу.</p>
+          <div class="form"><label for="lanAddress">Адрес ПК мастера</label><select id="lanAddress">
+            ${LAN.addresses.map(a => `<option value="${esc(a)}">${esc(a)}${a === '127.0.0.1' ? ' — только этот ПК' : ''}</option>`).join('')}</select>
+            <label for="lanLink">Ссылка для игрока</label><input id="lanLink" readonly>
+            <button class="tb" id="lanCopy">Скопировать ссылку</button>
+            <p id="lanCopyStatus" aria-live="polite"></p>
+            <img id="lanQr" width="280" height="280" alt="QR-код подключения к столу" style="max-width:100%;height:auto;margin:auto;display:block">
+            <p id="lanQrStatus" class="muted"></p>
+            <p class="muted">Только доверенная локальная сеть. Не открывайте порт в интернет. Не закрывайте окно BAT-файла.</p>
+            <button class="tb" id="lanInviteClose">Закрыть</button>
+          </div>`;
+        el.appendChild(d);
+        const update = () => {
+          const address = $('#lanAddress', d).value;
+          $('#lanLink', d).value = 'http://' + address + ':' + location.port + '/?room=' + code + '#join';
+          $('#lanQrStatus', d).textContent = address === '127.0.0.1'
+            ? 'Этот адрес не подходит для другого устройства.' : '';
+          $('#lanQr', d).src = '/local/qr?address=' + encodeURIComponent(address) + '&room=' + encodeURIComponent(code);
+          $('#lanCopyStatus', d).textContent = '';
+        };
+        $('#lanQr', d).addEventListener('error', () => { $('#lanQrStatus', d).textContent = 'QR-код недоступен — используйте ссылку.'; });
+        $('#lanAddress', d).addEventListener('change', update);
+        $('#lanInviteClose', d).addEventListener('click', () => d.close());
+        $('#lanCopy', d).addEventListener('click', async () => {
+          const input = $('#lanLink', d);
+          const status = $('#lanCopyStatus', d);
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(input.value);
+            else { input.select(); if (!document.execCommand('copy')) throw new Error('copy'); }
+            status.textContent = 'Ссылка скопирована';
+          } catch { input.select(); status.textContent = 'Ссылка выделена — скопируйте её вручную.'; }
+        });
+        update();
+      }
+      if (!d.open) d.showModal();
+    }
+
     async function gmClick(e, b) {
+      if (!host) return;
       const v = host.state, sc = T.activeScene(v);
       const q = (s) => e.target.closest(s);
+      if (q('#lanInvite')) { showLanInvite(); return; }
       const val = (id) => { const n = $('#' + id, el); return n ? n.value : ''; };
       const fxDel = q('[data-fxdel]');
       if (fxDel) { host.act({ type: 'effect.remove', tokenId: fxDel.dataset.fxtok, effectId: fxDel.dataset.fxdel }); return; }
@@ -970,7 +1051,31 @@
   // ======================================================================
   // Игрок
   // ======================================================================
+  async function connectLanPlayer(room, name, onStatus) {
+    onStatus('Подключаюсь к локальному столу…');
+    netLog.add('info', 'Вход к локальному столу ' + room);
+    try {
+      const t = await N.lanTransport(WebSocket, lanUrl(), { role: 'player', room, identity: lanIdentity() });
+      return await new Promise((resolve, reject) => {
+        const c = N.createClient(t, 'gm', { name, key: t.id });
+        let done = false;
+        const finish = (err) => {
+          if (done) return; done = true; clearTimeout(timer);
+          if (err) { c.close(); reject(new Error(err)); }
+          else { netLog.add('info', 'Вошёл к локальному столу ' + room); resolve(c); }
+        };
+        const timer = setTimeout(() => finish('Мастер не прислал состояние стола'), 10000);
+        c.onChange = () => finish();
+        c.onError = finish;
+        t.onError(finish);
+      });
+    } catch (err) {
+      netLog.add('error', 'Локальное подключение: ' + err.message);
+      throw err;
+    }
+  }
   function connectPlayer(code, name, onStatus) {
+    if (LAN) return connectLanPlayer(N.normalizeCode(code), name, onStatus);
     const key = myKey();
     const room = N.normalizeCode(code);
     return new Promise((resolve, reject) => {
@@ -1117,6 +1222,25 @@
     const draw = (steps, final) => {
       $('#netCheckList', d).innerHTML = steps.map((s) => `<li data-step="${s.id}" data-ok="${s.ok === null ? '' : s.ok}">${s.ok === true ? '✓' : s.ok === false ? '✗' : final ? '–' : '…'} ${esc(s.title)}${s.detail ? ` <span class="muted">— ${esc(s.detail)}</span>` : s.ok === null && final ? ' <span class="muted">— не проверялось</span>' : ''}</li>`).join('');
     };
+    if (LAN) {
+      const steps = [{ id: 'lan', title: 'Локальный сервер WebSocket отвечает', ok: null, detail: '' }];
+      draw(steps);
+      N.lanTransport(WebSocket, lanUrl(), { role: 'probe' }).then(t => {
+        t.close(); steps[0].ok = true;
+      }).catch(err => { steps[0].ok = false; steps[0].detail = err.message; }).finally(() => {
+        const ok = steps[0].ok;
+        const verdict = { ok, text: ok
+          ? 'WebSocket работает. Это проверка локального сервера, а не входа за стол.'
+          : 'WebSocket недоступен. Проверьте BAT-файл, адрес, сеть и брандмауэр ПК.' };
+        netLog.add(ok ? 'info' : 'error', verdict.text);
+        draw(steps, true);
+        $('#netVerdict', d).textContent = verdict.text;
+        $('#netVerdict', d).className = ok ? 'ok' : 'off';
+        $('#netReport', d).value = N.report({ steps, verdict }, { ua: navigator.userAgent, log: netLog });
+        checking = false; btn.disabled = false;
+      });
+      return;
+    }
     const live = [['webrtc', 'WebRTC в браузере'], ['peerLib', 'Библиотека PeerJS загрузилась'], ['server', 'Сервер подключений PeerJS отвечает'], ['stun', 'Внешний адрес получен (STUN)'], ['turn', 'Ретранслятор доступен (TURN)']]
       .map(([id, title]) => ({ id, title, ok: null, detail: '' }));
     draw(live);
