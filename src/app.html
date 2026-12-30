@@ -659,6 +659,7 @@ dialog textarea { width: 100%; min-height: 200px; box-sizing: border-box; font-f
   const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
   let pdfLib = null, pdfDoc = null, pdfDocOf = null, viewPage = 1;
   function loadPdfJs() {
+    if (window.RPG_LAN) return Promise.reject(new Error('В локальном режиме откройте PDF отдельно'));
     if (pdfLib) return Promise.resolve(pdfLib);
     return new Promise((res, rej) => {
       const sc = document.createElement('script');
@@ -885,7 +886,10 @@ dialog textarea { width: 100%; min-height: 200px; box-sizing: border-box; font-f
     if (tableRoute) tableHash = h;
     document.body.classList.toggle('mode-table', tableRoute);
     if (h === '') return renderRoles();
-    if (h === 'gm') return renderGM();
+    if (h === 'gm') {
+      if (window.RPG_LAN && !window.RPG_LAN.master) { location.hash = ''; return; }
+      return renderGM();
+    }
     if (h === 'join') return renderJoin();
     if (h === 'table') return renderPlayerTable();
     if (h.startsWith('list-') && gameOf(h.slice(5))) return renderList(h.slice(5));
@@ -909,12 +913,13 @@ dialog textarea { width: 100%; min-height: 200px; box-sizing: border-box; font-f
     crumbs([{ t: 'Лист героя' }]);
     $('#view').innerHTML = `${banner()}
       <section class="hero"><h1>Кто вы за этим столом?</h1>
+      ${window.RPG_LAN ? '<p><b>Локальный режим</b> · подключение через ПК мастера. Хранилище этого адреса отдельно от сайта.</p>' : ''}
       <p>Игрок ведёт лист своего персонажа и подключается к столу мастера. Мастер ведёт игру: карта, фишки, туман, бой, кубики и журнал.</p></section>
       <div class="roles">
         <button class="role" data-role="player"><span class="die">лист героя</span><span class="name">Игрок</span>
           <span class="desc">Листы персонажей D&D, GURPS и Манчкина, справка по полям, подключение к столу мастера по коду.</span></button>
-        <button class="role" data-role="gm"><span class="die">стол мастера</span><span class="name">Мастер</span>
-          <span class="desc">Сцены с картами и сеткой, фишки, туман войны, инициатива, кубики с чатом, журнал и листы игроков.</span></button>
+        ${!window.RPG_LAN || window.RPG_LAN.master ? `<button class="role" data-role="gm"><span class="die">стол мастера</span><span class="name">Мастер</span>
+          <span class="desc">Сцены с картами и сеткой, фишки, туман войны, инициатива, кубики с чатом, журнал и листы игроков.</span></button>` : ''}
       </div>`;
   }
   function renderGM() {
@@ -930,11 +935,13 @@ dialog textarea { width: 100%; min-height: 200px; box-sizing: border-box; font-f
     helpSystem = null; helpField = null; renderHelp();
     crumbs([{ t: 'Начало', h: '' }, { t: 'Игры', h: 'games' }, { t: 'Подключение к столу' }]);
     const U = window.RPG_TABLE_UI;
+    const lan = window.RPG_LAN;
+    const invited = lan && new URLSearchParams(location.search).get('room');
     $('#view').innerHTML = `<section class="hero"><h1>Подключиться к столу мастера</h1>
-      <p>Попросите у мастера код стола — он виден у него вверху экрана.</p></section>
+      <p>${lan ? 'Локальная сеть: код заполнен из приглашения. Персонажи сохраняются на вашем устройстве отдельно от основного сайта.' : 'Попросите у мастера код стола — он виден у него вверху экрана.'}</p></section>
       <form class="block join" id="joinForm" autocomplete="off">
         <div class="f"><label for="joinName">Ваше имя за столом</label><input id="joinName" value="${esc(U.ls.get('name') || '')}" placeholder="Например, Аня" required></div>
-        <div class="f"><label for="joinCode">Код стола</label><input id="joinCode" value="${esc(U.ls.get('code') || '')}" placeholder="ABCD23" required autocapitalize="characters"></div>
+        <div class="f"><label for="joinCode">Код стола</label><input id="joinCode" value="${esc(invited || U.ls.get('code') || '')}" placeholder="ABCD23" required autocapitalize="characters"></div>
         <button class="btn primary" id="joinGo" type="submit">Подключиться</button>
         <button class="btn" id="netCheckOpen" type="button">📶 Проверить связь</button>
         <div class="saved" id="joinMsg" aria-live="polite">${esc(msg || '')}</div>

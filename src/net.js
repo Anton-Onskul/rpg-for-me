@@ -44,6 +44,61 @@
     };
   }
 
+  /** Локальный WebSocket: регистрация у сервера, затем тот же интерфейс, что у PeerJS.
+   * wsOptions — только для тестов Node; браузер сам передаёт Origin. */
+  function lanTransport(WebSocketClass, url, registration, timeoutMs = 5000, wsOptions) {
+    return new Promise((resolve, reject) => {
+      let ws;
+      try { ws = wsOptions ? new WebSocketClass(url, wsOptions) : new WebSocketClass(url); }
+      catch (e) { reject(e); return; }
+      let ready = false, ended = false, handler = null, closeHandler = null, errorHandler = null;
+      const peers = new Set();
+      const timer = setTimeout(() => fail('Локальный сервер не ответил вовремя'), timeoutMs);
+      function fail(message) {
+        if (ended) return;
+        ended = true; clearTimeout(timer);
+        if (!ready) reject(new Error(message));
+        else if (errorHandler) errorHandler(message);
+        ws.close();
+      }
+      const t = {
+        id: null,
+        send(to, msg) {
+          if (ws.readyState === 1 && !ended) ws.send(JSON.stringify({ t: 'message', to, msg }));
+        },
+        onMessage(fn) { handler = fn; },
+        onClose(fn) { closeHandler = fn; },
+        onError(fn) { errorHandler = fn; },
+        close() { ended = true; clearTimeout(timer); ws.close(); },
+      };
+      ws.addEventListener('open', () => ws.send(JSON.stringify(Object.assign({}, registration, { t: 'register' }))));
+      ws.addEventListener('message', e => {
+        let m;
+        try { m = JSON.parse(e.data); } catch { fail('Некорректный ответ локального сервера'); return; }
+        if (ended) return;
+        if (m.t === 'error') { fail(m.error); return; }
+        if (m.t === 'ready' && !ready) {
+          ready = true; t.id = m.id; clearTimeout(timer); resolve(t);
+        } else if (ready && m.t === 'message' && handler) {
+          peers.add(m.from); handler(m.from, m.msg);
+        } else if (ready && m.t === 'closed') {
+          peers.delete(m.id); if (closeHandler) closeHandler(m.id);
+        }
+      });
+      ws.addEventListener('error', () => fail('Локальный сервер недоступен. Проверьте Wi-Fi/VPN и брандмауэр ПК.'));
+      ws.addEventListener('close', () => {
+        clearTimeout(timer);
+        const wasEnded = ended; ended = true;
+        if (!ready && !wasEnded) reject(new Error('Локальный сервер закрыл соединение'));
+        if (ready && closeHandler) {
+          if (registration.role === 'gm') peers.forEach(pid => closeHandler(pid));
+          else closeHandler('gm');
+        }
+        if (ready && !wasEnded && errorHandler) errorHandler('Связь с локальным сервером потеряна');
+      });
+    });
+  }
+
   /** Интернет: PeerJS (WebRTC). PeerClass — конструктор Peer. hostId — к кому подключиться (для игрока). */
   // STUN — узнать свой внешний адрес; TURN — ретранслятор, когда напрямую соединиться нельзя (мобильные сети, NAT оператора).
   // Сейчас — серверы PeerJS по умолчанию, заданные явно, чтобы диагностика проверяла те же, что и подключение.
@@ -413,7 +468,7 @@
   }
   const normalizeCode = (x) => String(x || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-  const API = { memoryHub, channelTransport, peerTransport, multiTransport, createHost, createClient, roomCode, normalizeCode,
+  const API = { memoryHub, channelTransport, lanTransport, peerTransport, multiTransport, createHost, createClient, roomCode, normalizeCode,
     ICE_SERVERS, explainError, openWithRetry, fetchIceServers, createLog, gatherCandidates, verdict, runDiagnostics, report };
   if (typeof module !== 'undefined' && module.exports) module.exports = API; else root.RPG_NET = API;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
